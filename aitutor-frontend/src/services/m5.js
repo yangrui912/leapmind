@@ -390,7 +390,7 @@ export async function generatePpt(prepId, options = {}) {
   })
   const json = await res.json()
   if (json.code === 200 || json.pptId) return json
-  throw new Error(json.message || '生成PPT失败')
+  throw new Error(json.detail || json.message || '生成PPT失败')
 }
 
 /**

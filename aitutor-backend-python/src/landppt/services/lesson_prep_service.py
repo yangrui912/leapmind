@@ -104,6 +104,10 @@ def _sse_event(event: str, data: dict) -> str:
 
 # ─── Main service ───
 
+class PptGenerationError(RuntimeError):
+    """No usable slides were returned by the configured model."""
+
+
 class LessonPrepService:
     """Three-stage lesson preparation service."""
 
@@ -1019,6 +1023,9 @@ class LessonPrepService:
             for slide in slides_batch:
                 slide.setdefault("page_num", len(all_slides) + 1)
                 all_slides.append(slide)
+
+        if all(slide.get("is_fallback") for slide in all_slides):
+            raise PptGenerationError("AI 未能生成有效的 PPT，请检查 AI 服务后重试")
 
         ppt_ctx.slides = all_slides
 

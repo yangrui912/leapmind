@@ -86,6 +86,10 @@ public class SecurityConfig {
                         .requestMatchers("/admin/review/**").authenticated()
                         // 流式对话接口需要认证（防止匿名滥用 AI 资源）
                         .requestMatchers("/api/conversation/**").authenticated()
+                        .requestMatchers(HttpMethod.POST,
+                                "/api/lesson-prep/generate", "/api/lesson-prep/generate-ppt",
+                                "/api/lesson-prep/generate-goals", "/api/lesson-prep/generate-process",
+                                "/api/lesson-prep/generate-stream").authenticated()
                         // 允许访问备课接口（PPT模板管理、备课内容管理）
                         .requestMatchers("/api/lesson-prep/**").permitAll()
                         // 允许访问即时讲课接口（M4 讲课生成与管理）

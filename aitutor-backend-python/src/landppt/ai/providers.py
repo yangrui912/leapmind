@@ -51,6 +51,10 @@ class OpenAIProvider(AIProvider):
             logger.warning("OpenAI library not installed. Install with: pip install openai")
             self.client = None
 
+    def _redact_api_key(self, message: str) -> str:
+        api_key = self.config.get("api_key")
+        return message.replace(api_key, "***") if api_key else message
+
     @staticmethod
     def _status_of(exc: Exception) -> Optional[int]:
         response = getattr(exc, "response", None)
@@ -152,7 +156,7 @@ class OpenAIProvider(AIProvider):
             
         except Exception as e:
             # 提供更详细的错误信息
-            error_msg = str(e)
+            error_msg = self._redact_api_key(str(e))
             if "Expecting value" in error_msg:
                 logger.error(f"OpenAI API JSON parsing error: {error_msg}. This usually indicates the API returned malformed JSON.")
             elif "timeout" in error_msg.lower():
@@ -161,6 +165,8 @@ class OpenAIProvider(AIProvider):
                 logger.error(f"OpenAI API rate limit error: {error_msg}")
             else:
                 logger.error(f"OpenAI API error: {error_msg}")
+            if error_msg != str(e):
+                raise RuntimeError(error_msg) from None
             raise
     
     async def text_completion(self, prompt: str, **kwargs) -> AIResponse:
@@ -202,7 +208,10 @@ class OpenAIProvider(AIProvider):
                     yield chunk.choices[0].delta.content
 
         except Exception as e:
-            logger.error(f"OpenAI streaming error: {e}")
+            error_msg = self._redact_api_key(str(e))
+            logger.error(f"OpenAI streaming error: {error_msg}")
+            if error_msg != str(e):
+                raise RuntimeError(error_msg) from None
             raise
 
     async def stream_text_completion(self, prompt: str, **kwargs) -> AsyncGenerator[str, None]:

@@ -179,7 +179,7 @@ export default function LessonPrepEditPage({ prepId, onBack, onGeneratedPpt }) {
         onGeneratedPpt?.(result)
       }, 800)
     } catch (err) {
-      showToast('生成PPT失败，请重试', 'error')
+      showToast(err.message || '生成PPT失败，请重试', 'error')
       setGenerating(false)
     }
   }

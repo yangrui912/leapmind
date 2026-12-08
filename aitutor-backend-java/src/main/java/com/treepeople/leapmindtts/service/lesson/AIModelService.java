@@ -2,6 +2,7 @@ package com.treepeople.leapmindtts.service.lesson;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.treepeople.leapmindtts.config.TextPolishingProperties;
+import com.treepeople.leapmindtts.pojo.dto.AiOverride;
 import com.treepeople.leapmindtts.pojo.dto.ConversationRequest.InputType;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -37,6 +38,15 @@ public class AIModelService {
 
     @Value("${ai.api.key}")
     private String apiKey;
+
+    @Value("${ai.platform.base-url:}")
+    private String platformBaseUrl;
+
+    @Value("${ai.platform.model:}")
+    private String platformModel;
+
+    @Value("${ai.platform.api-key:}")
+    private String platformApiKey;
 
     @Value("${ai.prompt}")
     private String aiPrompt;
@@ -177,13 +187,28 @@ public class AIModelService {
                 .onErrorReturn("抱歉，AI服务暂时不可用，请稍后再试。");
     }
 
-    /**
-     * 流式 AI 响应
-     * 用户在 AI 设置里填了自有服务时走 OpenAI 兼容协议；
-     * 否则调用阿里云 DashScope 流式 API，返回增量文本块及 token 用量
-     */
-    public Flux<AiChunk> streamAIResponse(List<Map<String, String>> messages, InputType inputType, List<String> attachmentUrls) {
-        com.treepeople.leapmindtts.pojo.dto.AiOverride override = aiOverrideResolver.current();
+    /** 在请求线程读取自定义配置，供后续异步生成使用。 */
+    AiOverride resolveChatOverride(InputType inputType) {
+        AiOverride userConfig = aiOverrideResolver.current();
+        if (userConfig != null) {
+            return userConfig;
+        }
+        if ((inputType == null || inputType == InputType.text)
+                && !platformBaseUrl.isBlank() && !platformModel.isBlank() && !platformApiKey.isBlank()) {
+            AiOverride platformConfig = new AiOverride();
+            platformConfig.setBaseUrl(platformBaseUrl.trim());
+            platformConfig.setModel(platformModel.trim());
+            platformConfig.setApiKey(platformApiKey.trim());
+            return platformConfig;
+        }
+        if (apiKey == null || apiKey.isBlank()) {
+            throw new IllegalStateException("平台 AI 暂未启用，可在 AI 服务配置中添加自定义服务");
+        }
+        return null;
+    }
+
+    public Flux<AiChunk> streamAIResponse(List<Map<String, String>> messages, InputType inputType,
+                                        List<String> attachmentUrls, AiOverride override) {
         if (override != null) {
             return streamViaOpenAICompatible(messages, override);
         }
@@ -191,10 +216,10 @@ public class AIModelService {
     }
 
     /**
-     * 用户自填服务：OpenAI 兼容 /chat/completions 流式调用
+     * 平台或自定义服务：OpenAI 兼容 /chat/completions 流式调用
      */
     private Flux<AiChunk> streamViaOpenAICompatible(List<Map<String, String>> messages,
-                                                    com.treepeople.leapmindtts.pojo.dto.AiOverride override) {
+                                                    AiOverride override) {
         String baseUrl = override.getBaseUrl();
         while (baseUrl.endsWith("/")) {
             baseUrl = baseUrl.substring(0, baseUrl.length() - 1);
@@ -217,22 +242,18 @@ public class AIModelService {
                 .bodyValue(body)
                 .retrieve()
                 .onStatus(status -> !status.is2xxSuccessful(), response ->
-                    response.bodyToMono(String.class).flatMap(errBody -> {
-                        String safe = errBody == null ? "" : errBody.replaceAll("sk-[A-Za-z0-9_\\-]{8,}", "sk-***");
-                        if (safe.length() > 300) safe = safe.substring(0, 300);
-                        return Mono.error(new org.springframework.web.reactive.function.client.WebClientResponseException(
-                                response.statusCode().value(), "AI 服务错误", null, errBody == null ? new byte[0] : errBody.getBytes(), null));
-                    })
+                        response.releaseBody().thenReturn(WebClientResponseException.create(
+                                response.statusCode().value(), "AI 服务错误", null, new byte[0], null))
                 )
                 .bodyToFlux(String.class)
-                .doOnNext(raw -> log.debug("用户自填 AI 原始片段({} 字)", raw == null ? 0 : raw.length()))
+                .doOnNext(raw -> log.debug("OpenAI 兼容服务原始片段({} 字)", raw == null ? 0 : raw.length()))
                 // 建连阶段的 429/5xx 自动退避重试（此时还未输出任何内容，重试无重复风险）；
                 // 流已经开始后的错误不重试，避免内容重复推送
                 .retryWhen(reactor.util.retry.Retry.backoff(3, Duration.ofSeconds(15))
                         .maxBackoff(Duration.ofSeconds(60))
                         .filter(err -> err instanceof org.springframework.web.reactive.function.client.WebClientResponseException webErr
                                 && (webErr.getStatusCode().value() == 429 || webErr.getStatusCode().value() >= 500))
-                        .doBeforeRetry(sig -> log.warn("用户自填 AI 触发限流/服务波动，第 {} 次重试",
+                        .doBeforeRetry(sig -> log.warn("OpenAI 兼容服务触发限流/服务波动，第 {} 次重试",
                                 sig.totalRetries() + 1)))
                 .flatMap((String event) -> {
                     if (event == null || event.trim().isEmpty()) {
@@ -308,7 +329,7 @@ public class AIModelService {
                     }
                     return Flux.fromIterable(chunks);
                 })
-                .doOnError(err -> log.error("用户自填 AI 流式调用失败: {}", err.getMessage()));
+                .doOnError(err -> log.error("OpenAI 兼容服务流式调用失败: {}", err.getMessage()));
     }
 
     /**
