@@ -27,6 +27,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     
     private final JwtUtil jwtUtil;
     private final JwtConfig jwtConfig;
+
+    @Override
+    protected boolean shouldNotFilterAsyncDispatch() {
+        // MVC 异步派发会重新鉴权，需在返回 Mono 或 SSE 的线程恢复 JWT 认证。
+        return false;
+    }
     
     @Override
     protected void doFilterInternal(HttpServletRequest request, 
