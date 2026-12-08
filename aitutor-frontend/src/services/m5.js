@@ -100,6 +100,13 @@ export async function generateLessonPrep(params, onEvent) {
         parallel: params.parallel !== false,
       }),
     })
+    if (!res.ok) {
+      const error = await res.json().catch(() => null)
+      const fallback = res.status === 401
+        ? '登录状态已失效，请重新登录后再试'
+        : `备课生成请求失败（HTTP ${res.status}）`
+      throw new Error(error?.message || error?.detail || fallback)
+    }
     const reader = res.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
@@ -114,14 +121,12 @@ export async function generateLessonPrep(params, onEvent) {
         if (!trimmed.startsWith('data:')) continue
         try {
           const data = JSON.parse(trimmed.slice(5).trim())
-          if (data.type === 'error') {
-            onEvent('error', data)
-            return
-          }
           onEvent(data.type, data)
+          if (data.type === 'error' || data.type === 'done') return
         } catch { /* 忽略解析失败的行 */ }
       }
     }
+    throw new Error('备课生成连接提前结束，请重试')
   } catch (err) {
     onEvent('error', { stage: 'global', message: err.message || '备课生成失败' })
   }
