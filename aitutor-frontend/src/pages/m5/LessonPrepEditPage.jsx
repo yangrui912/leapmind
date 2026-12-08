@@ -71,7 +71,7 @@ const scrollbarStyles = `
 `
 
 export default function LessonPrepEditPage({ prepId, onBack, onGeneratedPpt }) {
-  const [userId, setUserId] = useState(null)
+  const userId = getUserInfo()?.id ?? 1
   const [detail, setDetail] = useState(null)
   const [syllabus, setSyllabus] = useState(null)
   const [activeIndex, setActiveIndex] = useState(0)
@@ -89,23 +89,26 @@ export default function LessonPrepEditPage({ prepId, onBack, onGeneratedPpt }) {
   }, [])
 
   useEffect(() => {
-    const user = getUserInfo()
-    if (user?.id) setUserId(user.id)
+    let cancelled = false
+    setLoading(true)
+    setError(null)
 
     const load = async () => {
-      setLoading(true)
       try {
-        const data = await getLessonPrepDetail(prepId, userId || 1)
+        const data = await getLessonPrepDetail(prepId, userId)
+        if (cancelled) return
         setDetail(data)
         // 提取 syllabus，若后端未返回则用空大纲兜底
         const extracted = extractSyllabus(data)
         setSyllabus(extracted || { ...EMPTY_SYLLABUS, title: data?.title || '' })
-      } catch (err) {
-        setError('加载备课详情失败，请重试')
+      } catch {
+        if (!cancelled) setError('加载备课详情失败，请重试')
+      } finally {
+        if (!cancelled) setLoading(false)
       }
-      setLoading(false)
     }
     load()
+    return () => { cancelled = true }
   }, [prepId, userId])
 
   const updateTitle = (title) => {
@@ -160,7 +163,7 @@ export default function LessonPrepEditPage({ prepId, onBack, onGeneratedPpt }) {
         title: detail.title,
         pptStructure: JSON.stringify({ syllabus }),
       }
-      await updateLessonPrep(prepId, userId || 1, payload)
+      await updateLessonPrep(prepId, userId, payload)
       showToast('备课内容已保存', 'success')
     } catch (err) {
       showToast('保存失败，请重试', 'error')
@@ -179,7 +182,7 @@ export default function LessonPrepEditPage({ prepId, onBack, onGeneratedPpt }) {
         onGeneratedPpt?.(result)
       }, 800)
     } catch (err) {
-      showToast('生成PPT失败，请重试', 'error')
+      showToast(err.message || '生成PPT失败，请重试', 'error')
       setGenerating(false)
     }
   }
@@ -279,7 +282,7 @@ export default function LessonPrepEditPage({ prepId, onBack, onGeneratedPpt }) {
                 section={activeSection}
                 index={activeIndex}
                 onChange={(section) => updateSection(activeIndex, section)}
-                userId={userId || 1}
+                userId={userId}
                 subject={detail?.subject || ''}
                 grade={detail?.grade || ''}
                 knowledgePointIds={[]}

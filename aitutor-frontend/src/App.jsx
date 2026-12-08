@@ -340,7 +340,7 @@ export default function App() {
                 )
             )}
 
-            {/* AI 服务配置：用户自填，不内置任何服务地址与访问令牌 */}
+            {/* 自定义 AI 服务配置 */}
             <button
                 type="button"
                 onClick={() => setShowAiSettings(true)}
@@ -350,7 +350,7 @@ export default function App() {
                 <span aria-hidden="true">⚙</span>
                 AI 设置
                 {!hasAiSettings() && (
-                    <span className="ml-1 h-2 w-2 rounded-full bg-amber-400" title="尚未配置 AI 服务" />
+                    <span className="ml-1 h-2 w-2 rounded-full bg-amber-400" title="未设置自定义 AI" />
                 )}
             </button>
 

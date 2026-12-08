@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.treepeople.leapmindtts.config.ConversationProperties;
 import com.treepeople.leapmindtts.mapper.ConversationMessageMapper;
 import com.treepeople.leapmindtts.mapper.ConversationSessionMapper;
+import com.treepeople.leapmindtts.pojo.dto.AiOverride;
 import com.treepeople.leapmindtts.pojo.dto.ConversationRequest;
 import com.treepeople.leapmindtts.pojo.dto.ConversationRequest.InputType;
 import com.treepeople.leapmindtts.pojo.dto.ConversationRequest.SceneType;
@@ -29,6 +30,7 @@ import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.BaseSubscriber;
 import reactor.core.publisher.Flux;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -167,9 +169,7 @@ public class ConversationService {
      * 使用 Reactor Flux + ServerSentEvent（Spring WebFlux 原生类型）
      * 实现 SSE 流式对话，由 Spring MVC ReactiveTypeHandler 驱动异步响应。
      */
-    private Flux<ServerSentEvent<?>> tryServeOptimized(ConversationRequest req, String sessionId, ConversationSession session, String callId) {
-        // 【修改】修复逻辑漏洞：坚决不加 sessionId，但必须带上 userId 防止跨用户串话！
-        String cacheKey = CacheKeyBuilder.dedupKey(String.valueOf(req.getUserId()), buildRequestCacheText(req));
+    private Flux<ServerSentEvent<?>> tryServeOptimized(String cacheKey, String sessionId, String callId) {
         String cachedAnswer = redisCacheService.get(cacheKey);
 
         if (cachedAnswer != null && !NULL_PLACEHOLDER.equals(cachedAnswer)) {
@@ -189,12 +189,11 @@ public class ConversationService {
         return null;
     }
 
-    private void cacheAnswerIfNeeded(ConversationRequest req, String answer, boolean isFollowUp) {
+    private void cacheAnswerIfNeeded(String cacheKey, String answer, boolean isFollowUp) {
         try {
             if (isFollowUp) {
                 return;
             }
-            String cacheKey = CacheKeyBuilder.dedupKey(String.valueOf(req.getUserId()), buildRequestCacheText(req));
             if (answer != null && !answer.isEmpty()) {
                 redisCacheService.set(cacheKey, answer, Duration.ofHours(1));
                 log.info("Cached AI answer to Redis: key={}, ttl=1h", cacheKey);
@@ -312,12 +311,13 @@ public class ConversationService {
                 question);
     }
 
-    private void persistReplayedPair(String sessionId, ConversationSession session, ConversationRequest req, String callId) {
+    private void persistReplayedPair(String sessionId, ConversationSession session, ConversationRequest req,
+                                     String callId, String cacheKey) {
         try {
             if (req.getQuestion() == null || req.getQuestion().isEmpty() || session.getMessages() == null) {
                 return;
             }
-            String cachedAnswer = redisCacheService.get(CacheKeyBuilder.dedupKey(String.valueOf(req.getUserId()), buildRequestCacheText(req)));
+            String cachedAnswer = redisCacheService.get(cacheKey);
             String contextualQuestion = buildContextualUserMessage(req);
             session.getMessages().add(Map.of("role", "user", "content", contextualQuestion));
             saveMessageToDb(sessionId, "user", contextualQuestion, 0, 0, callId);
@@ -334,6 +334,20 @@ public class ConversationService {
     }
 
     public Flux<ServerSentEvent<?>> streamResponse(ConversationRequest req) {
+        AiOverride override;
+        try {
+            override = aiModelService.resolveChatOverride(req.getInputType());
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return Flux.just(sseEvent("message",
+                    String.format("{\"type\":\"error\",\"message\":\"%s\"}", escapeJson(e.getMessage()))));
+        }
+        String cacheUser = String.valueOf(req.getUserId());
+        if (override != null) {
+            // 不要在不同模型配置之间复用回答或合并请求，键中只保留配置指纹。
+            String settings = String.join("\n", override.getBaseUrl(), override.getModel(), override.getApiKey());
+            cacheUser += ":" + UUID.nameUUIDFromBytes(settings.getBytes(StandardCharsets.UTF_8));
+        }
+        String cacheKey = CacheKeyBuilder.dedupKey(cacheUser, buildRequestCacheText(req));
         String sessionId = getOrCreateSessionId(req);
         final ConversationSession session;
         ConversationSession loaded = loadSessionFromRedis(sessionId);
@@ -355,18 +369,15 @@ public class ConversationService {
                 && session.getMessages().stream().anyMatch(m -> "user".equals(m.get("role")));
 
         // 【M7 钩子切入点】尝试使用优化组件直接返回缓存（仅首问走缓存；追问依赖会话上下文，不能命中全局缓存）
-        Flux<ServerSentEvent<?>> optimizedStream = isFollowUp ? null : tryServeOptimized(req, sessionId, session, callId);
+        Flux<ServerSentEvent<?>> optimizedStream = isFollowUp ? null : tryServeOptimized(cacheKey, sessionId, callId);
         if (optimizedStream != null) {
-            persistReplayedPair(sessionId, session, req, callId);
+            persistReplayedPair(sessionId, session, req, callId, cacheKey);
             publishAskDoubtEvent(sessionId, callId, req, isFollowUp);
             return optimizedStream;
         }
 
         // 使用 RequestMergeService 包装实际的流式调用逻辑
-        String userId = req.getUserId() != null ? String.valueOf(req.getUserId()) : "anonymous";
-        String dedupKey = CacheKeyBuilder.dedupKey(userId, buildRequestCacheText(req));
-
-        return requestMergeService.mergeStream(dedupKey, () -> {
+        return requestMergeService.mergeStream(cacheKey, () -> {
             // 语音输入：下载音频 → ASR 转文字 → 替换 question
         if (req.getInputType() == InputType.voice && req.getAttachmentUrls() != null && !req.getAttachmentUrls().isEmpty()) {
             String audioUrl = req.getAttachmentUrls().get(0);
@@ -431,7 +442,6 @@ public class ConversationService {
                         saveSessionToRedis(session);
 
                         // 【新增】将高频问答存入 Redis 缓存 (TTL 1h)
-                        String cacheKey = CacheKeyBuilder.dedupKey(String.valueOf(session.getUserId()), buildRequestCacheText(req));
                         redisCacheService.set(cacheKey, answer, Duration.ofHours(1));
 
                         fluxSink.next(sseEvent("message",
@@ -491,7 +501,7 @@ public class ConversationService {
                         sessionMapper.updateMessageCount(sessionId, msgCount);
                         saveSessionToRedis(session);
                     }
-                    cacheAnswerIfNeeded(req, answer, isFollowUp);
+                    cacheAnswerIfNeeded(cacheKey, answer, isFollowUp);
                     publishAskDoubtEvent(sessionId, callId, req, isFollowUp);
                     metricsService.incrementQuestionProcessed("full", "success");
                     streamFinished.set(true);
@@ -539,7 +549,7 @@ public class ConversationService {
                 List<Map<String, String>> aiMessages = new ArrayList<>(history.size() + 1);
                 aiMessages.add(Map.of("role", "system", "content", buildScenePrompt(effectiveSceneType, effectiveContext)));
                 aiMessages.addAll(history);
-                aiModelService.streamAIResponse(aiMessages, req.getInputType(), req.getAttachmentUrls())
+                aiModelService.streamAIResponse(aiMessages, req.getInputType(), req.getAttachmentUrls(), override)
                     .subscribe(subscriber);
                 activeSubscribers.put(sessionId, subscriber);
             });

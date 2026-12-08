@@ -7,6 +7,8 @@ Endpoints:
   POST /api/lesson-prep/generate-goals    → AI生成教学目标（3-5条）
   POST /api/lesson-prep/generate-process  → AI生成教学过程（4-6个环节）
 """
+import json
+import os
 from typing import Optional
 
 from fastapi import APIRouter
@@ -14,31 +16,42 @@ from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from ..ai.providers import set_ai_override
-from ..services.lesson_prep_service import LessonPrepService, convert_keys_camel
+from ..core.config import ai_config
+from ..services.lesson_prep_service import LessonPrepService, PptGenerationError, convert_keys_camel
 
 router = APIRouter(prefix="/api/lesson-prep", tags=["Lesson Preparation"])
+AI_NOT_CONFIGURED = "平台 AI 暂未启用，可在 AI 服务配置中添加自定义服务"
 
 
-def _apply_override(override: Optional[dict]) -> None:
-    """把用户自填的 AI 配置写入当前请求上下文（不存在则不改变）。
+def _apply_override(override: Optional[dict]) -> bool:
+    """按自定义、平台、已有默认 Provider 的优先级配置备课模型。
 
     不用 token/reset：StreamingResponse 的生成器可能运行在子上下文，
     跨上下文 reset 会抛 ValueError；每个请求的 context 副本独立，请求结束即消亡。
     """
-    if not override or not isinstance(override, dict):
-        return
-    config = {}
-    base_url = override.get("baseUrl") or override.get("base_url")
-    credential = override.get("apiKey") or override.get("api_key")
-    model = override.get("model")
-    if base_url:
-        config["base_url"] = base_url
-    if credential:
-        config["api_key"] = credential
-    if model:
-        config["model"] = model
-    if config:
-        set_ai_override(config)
+    if isinstance(override, dict) and override:
+        config = {
+            "base_url": override.get("baseUrl") or override.get("base_url"),
+            "api_key": override.get("apiKey") or override.get("api_key"),
+            "model": override.get("model"),
+        }
+        config = {key: value for key, value in config.items() if value}
+        if config:
+            set_ai_override(config)
+            return True
+
+    # 平台令牌独立于 LandPPT 的设置页和配置接口，仅在服务端读取。
+    platform = {
+        "base_url": os.getenv("AI_PLATFORM_BASE_URL", "").strip(),
+        "api_key": os.getenv("AI_PLATFORM_API_KEY", "").strip(),
+        "model": os.getenv("AI_PLATFORM_MODEL", "").strip(),
+    }
+    if all(platform.values()):
+        set_ai_override(platform)
+        return True
+
+    set_ai_override(None)
+    return ai_config.is_provider_available(ai_config.default_ai_provider)
 
 
 # ─── Request models ───
@@ -117,7 +130,9 @@ async def generate_lesson_prep(request: LessonPrepRequest):
     异常时返回:
       error — 包含 stage 和 message 字段
     """
-    _apply_override(request.aiOverride)
+    if not _apply_override(request.aiOverride):
+        event = json.dumps({"type": "error", "message": AI_NOT_CONFIGURED}, ensure_ascii=False)
+        return StreamingResponse(iter([f"data: {event}\n\n"]), media_type="text/event-stream")
     service = LessonPrepService(parallel=request.parallel)
     return StreamingResponse(
         service.run_stream(
@@ -155,7 +170,8 @@ async def generate_ppt(request: GeneratePPTRequest):
       "slides": [{...}]     // PPT结构JSON数组
     }
     """
-    _apply_override(request.aiOverride)
+    if not _apply_override(request.aiOverride):
+        return JSONResponse(status_code=503, content={"detail": AI_NOT_CONFIGURED})
     service = LessonPrepService()
     try:
         ppt_id, slides = await service.generate_ppt(
@@ -169,6 +185,8 @@ async def generate_ppt(request: GeneratePPTRequest):
             "pptId": ppt_id,
             "slides": camel_slides,
         })
+    except PptGenerationError as e:
+        return JSONResponse(status_code=502, content={"detail": str(e)})
     except ValueError as e:
         return JSONResponse(status_code=404, content={"detail": str(e)})
     except Exception as e:
@@ -189,7 +207,8 @@ async def generate_goals(request: GenerateGoalsRequest):
     }
     """
     service = LessonPrepService()
-    _apply_override(request.aiOverride)
+    if not _apply_override(request.aiOverride):
+        return JSONResponse(status_code=503, content={"detail": AI_NOT_CONFIGURED})
     try:
         result = await service.generate_goals(
             subject=request.subject,
@@ -226,7 +245,8 @@ async def generate_process(request: GenerateProcessRequest):
       ]
     }
     """
-    _apply_override(request.aiOverride)
+    if not _apply_override(request.aiOverride):
+        return JSONResponse(status_code=503, content={"detail": AI_NOT_CONFIGURED})
     service = LessonPrepService()
     try:
         result = await service.generate_process(

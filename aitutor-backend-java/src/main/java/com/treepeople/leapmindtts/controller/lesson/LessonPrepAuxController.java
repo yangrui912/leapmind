@@ -89,6 +89,8 @@ public class LessonPrepAuxController {
                 .contentType(MediaType.APPLICATION_JSON)
                 .bodyValue(payload)
                 .retrieve()
+                // 保留 Python 的模型错误提示，供现有前端错误提示展示。
+                .onStatus(status -> status.value() == 502 || status.value() == 503, response -> Mono.empty())
                 .bodyToMono(new ParameterizedTypeReference<Object>() {
                 })
                 // Python 侧偶发连接被重置（Reactor Netty 连接池空闲回收），重试一次即可

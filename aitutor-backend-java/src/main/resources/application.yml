@@ -57,6 +57,10 @@ asr:
 ai:
   api:
     key: ${AI_API_KEY:}
+  platform:
+    base-url: ${AI_PLATFORM_BASE_URL:}
+    model: ${AI_PLATFORM_MODEL:}
+    api-key: ${AI_PLATFORM_API_KEY:}
   prompt: '你是一个聪明且体贴的老师，请简洁的回答以下这个问题，回答完后需要加入"还有其他问题欢迎继续问我呀。"'
   teaching:
     service-url: ${AI_TEACHING_SERVICE_URL:http://localhost:8000}

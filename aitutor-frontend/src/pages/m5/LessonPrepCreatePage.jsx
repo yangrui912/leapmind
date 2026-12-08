@@ -144,7 +144,7 @@ export default function LessonPrepCreatePage({ onBack, onPrepCreated }) {
   const handleGenerate = async () => {
     if (!canGenerate) return
     setGenerating(true)
-    setGenProgress('正在生成教学大纲...')
+    setGenProgress('正在连接 AI 服务...')
     setGenStage('syllabus')
     setGenSyllabus(null)
     setGenSlidesCount(0)
@@ -169,6 +169,7 @@ export default function LessonPrepCreatePage({ onBack, onPrepCreated }) {
 
       switch (event) {
         case 'syllabusChunk':
+          setGenProgress('正在生成教学大纲...')
           setGenSyllabusText(prev => prev + (data.chunk || ''))
           break
         case 'outline':
@@ -399,7 +400,7 @@ export default function LessonPrepCreatePage({ onBack, onPrepCreated }) {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-purple-900/60 backdrop-blur-sm">
             <div className="bg-gradient-to-br from-[#6B1CCF] to-[#4A0E8F] rounded-3xl p-8 max-w-md w-full mx-4 border border-purple-400/20 shadow-2xl">
               {/* 阶段图标 */}
-              <div className="flex items-center justify-center gap-2 mb-6">
+              <div className={genStage === 'error' ? 'hidden' : 'flex items-center justify-center gap-2 mb-6'}>
                 <div className={`w-3 h-3 rounded-full ${genStage === 'syllabus' ? 'bg-purple-400 animate-pulse' : 'bg-green-400'}`} />
                 <div className="w-8 h-0.5 rounded bg-white/20">
                   <div className={`h-full bg-gradient-to-r from-purple-400 to-blue-400 rounded transition-all ${genStage === 'slides' ? 'w-full' : genStage === 'idle' ? 'w-0' : 'w-full'}`} />
@@ -411,7 +412,7 @@ export default function LessonPrepCreatePage({ onBack, onPrepCreated }) {
                 <div className={`w-3 h-3 rounded-full ${genStage === 'narration' ? 'bg-purple-400 animate-pulse' : genStage === 'done' ? 'bg-green-400' : 'bg-white/30'}`} />
               </div>
 
-              <div className="text-center mb-6">
+              <div className={genStage === 'error' || genStage === 'done' ? 'hidden' : 'text-center mb-6'}>
                 <Loader2 className="w-10 h-10 text-purple-300 animate-spin mx-auto mb-4" />
                 <p className="text-white font-semibold text-lg">{genProgress}</p>
                 {genStage === 'slides' && genSlidesCount > 0 && (
